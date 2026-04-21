@@ -68,7 +68,7 @@ UPDATE_HZ = 44  # DMX refresh rate
 
 MODE_GROUPS = {
     'ambient':  ['slow_warm', 'lava', 'harmonic', 'fire'],
-    'rhythmic': ['chase', 'ripple', 'spring', 'particle', 'tempo_strobe'],
+    'rhythmic': ['chase', 'ripple', 'spring', 'particle', 'tempo_strobe', 'cv_duel'],
 }
 ALL_MODES = MODE_GROUPS['ambient'] + MODE_GROUPS['rhythmic']
 
@@ -272,6 +272,8 @@ class EffectEngine:
         self.wave_width = 5
         self.speed        = 0.40
         self.cv_brightness = 1.0   # CC3 multiplier: 0.0=dark, 1.0=unity, 2.0=clip-white
+        self.cv2           = 0.0   # CC2 normalized 0-1 (cursor A position in cv_duel)
+        self.cv3           = 0.5   # CC3 normalized 0-1 (cursor B position in cv_duel)
 
         self.state      = PhysicsState()
         self._lock      = threading.Lock()
@@ -604,6 +606,42 @@ class EffectEngine:
                 for i in range(RGB):
                     rgb[i] = apply_tint(r, g, bv, self.hue, self.tint_amt, dim)
 
+        # ── CV DUEL ────────────────────────────────────────────────────
+        elif self.mode == 'cv_duel':
+            # Bar 1: cursors A=cv2, B=cv3.  Bar 2: mirrored so they race toward each other.
+            if b == 0:
+                pa = self.cv2 * (RGB - 1)
+                pb = self.cv3 * (RGB - 1)
+            else:
+                pa = (1.0 - self.cv2) * (RGB - 1)
+                pb = (1.0 - self.cv3) * (RGB - 1)
+            dist  = abs(pa - pb) / (RGB - 1)   # 0=same spot, 1=max apart
+            clash = max(0.0, 1.0 - dist * 5)   # flares within ~20% proximity
+            hue_a = self.hue
+            hue_b = (self.hue + 180) % 360
+            for i in range(RGB):
+                da = abs(i - pa)
+                db = abs(i - pb)
+                va = math.exp(-da * da * 0.5)
+                vb = math.exp(-db * db * 0.5)
+                ra, ga, bva = hsl_to_rgb(hue_a, 90, round(va * 70))
+                rb, gb, bvb = hsl_to_rgb(hue_b, 90, round(vb * 70))
+                # additive blend; clash multiplies toward white
+                boost = 1.0 + clash * 1.5
+                r  = clamp(round((ra + rb) * boost * dim))
+                g  = clamp(round((ga + gb) * boost * dim))
+                bv = clamp(round((bva + bvb) * boost * dim))
+                rgb[i] = (r, g, bv)
+            # warm beams track cursor A
+            wa = pa * (W - 1) / (RGB - 1)
+            for i in range(W):
+                v = max(0.0, 1.0 - abs(i - wa) / 3.0)
+                warm[i] = clamp(round(v * 210 * self.warm_mix * (1 + clash)))
+            # white strips pulse on collision
+            glow = clash * (1.0 + math.sin(t * 60) * 0.3 * clash)
+            for i in range(WH):
+                white[i] = clamp(round(glow * 200 * self.white_glow))
+
         return (
             [clamp(v) for v in warm],
             [clamp(v) for v in white],
@@ -727,12 +765,13 @@ def start_midi_listener(engine: EffectEngine, debug: bool = False):
                         engine.trigger_note(msg.note, msg.velocity)
                 elif msg.type == 'control_change':
                     if msg.control == 2 and msg.channel == 15:
-                        # CV: full-spectrum hue sweep 0-359°
-                        engine.hue = round(msg.value / 127 * 359)
+                        v = msg.value / 127.0
+                        engine.cv2 = v
+                        engine.hue = round(v * 359)   # full-spectrum hue in other modes
                     elif msg.control == 3 and msg.channel == 15:
-                        # CV: brightness multiplier centered at 64 (unity)
-                        # 0=dark, 64=no change, 127=clip-bright (~2x)
-                        engine.cv_brightness = msg.value / 64.0
+                        v = msg.value / 127.0
+                        engine.cv3 = v
+                        engine.cv_brightness = v / 0.5  # centered at 0.5=unity in other modes
                     elif msg.control == 20:
                         # explicit mode select — locks auto-cycle
                         idx = round(msg.value / 127 * (len(ALL_MODES) - 1))
