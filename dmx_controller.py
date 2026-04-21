@@ -608,34 +608,34 @@ class EffectEngine:
 
         # ── CV DUEL ────────────────────────────────────────────────────
         elif self.mode == 'cv_duel':
-            # Bar 1: cursors A=cv2, B=cv3.  Bar 2: mirrored so they race toward each other.
-            if b == 0:
-                pa = self.cv2 * (RGB - 1)
-                pb = self.cv3 * (RGB - 1)
-            else:
-                pa = (1.0 - self.cv2) * (RGB - 1)
-                pb = (1.0 - self.cv3) * (RGB - 1)
-            dist  = abs(pa - pb) / (RGB - 1)   # 0=same spot, 1=max apart
-            clash = max(0.0, 1.0 - dist * 5)   # flares within ~20% proximity
+            # Cursors span both bars as one continuous 32-pixel strip.
+            # cv2/cv3 0.0-1.0 maps to global pixel 0-31; each bar renders its slice.
+            TOTAL = RGB * 2
+            gpa = self.cv2 * (TOTAL - 1)   # global pixel position of cursor A
+            gpb = self.cv3 * (TOTAL - 1)   # global pixel position of cursor B
+            dist  = abs(gpa - gpb) / (TOTAL - 1)
+            clash = max(0.0, 1.0 - dist * 5)
             hue_a = self.hue
             hue_b = (self.hue + 180) % 360
             for i in range(RGB):
-                da = abs(i - pa)
-                db = abs(i - pb)
-                va = math.exp(-da * da * 0.5)
-                vb = math.exp(-db * db * 0.5)
+                gi = b * RGB + i            # global pixel index for this bar's pixel i
+                da = abs(gi - gpa)
+                db = abs(gi - gpb)
+                va = math.exp(-da * da * 0.12)
+                vb = math.exp(-db * db * 0.12)
                 ra, ga, bva = hsl_to_rgb(hue_a, 90, round(va * 70))
                 rb, gb, bvb = hsl_to_rgb(hue_b, 90, round(vb * 70))
-                # additive blend; clash multiplies toward white
                 boost = 1.0 + clash * 1.5
                 r  = clamp(round((ra + rb) * boost * dim))
                 g  = clamp(round((ga + gb) * boost * dim))
                 bv = clamp(round((bva + bvb) * boost * dim))
                 rgb[i] = (r, g, bv)
-            # warm beams track cursor A
-            wa = pa * (W - 1) / (RGB - 1)
+            # warm beams also span both bars, tracking cursor A
+            TOTAL_W = W * 2
+            gwa = self.cv2 * (TOTAL_W - 1)
             for i in range(W):
-                v = max(0.0, 1.0 - abs(i - wa) / 3.0)
+                gwi = b * W + i
+                v = max(0.0, 1.0 - abs(gwi - gwa) / 3.0)
                 warm[i] = clamp(round(v * 210 * self.warm_mix * (1 + clash)))
             # white strips pulse on collision
             glow = clash * (1.0 + math.sin(t * 60) * 0.3 * clash)
