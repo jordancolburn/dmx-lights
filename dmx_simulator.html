@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DMX Simulator — LaluceNatz 75ch</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background: #080808;
+    color: #888;
+    font-family: 'SF Mono', 'Fira Code', monospace;
+    font-size: 12px;
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 40px;
+    padding: 40px 60px;
+    background: #080808;
+    position: relative;
+  }
+
+  .bar-group {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    position: relative;
+  }
+
+  /* low-res video canvas — sits behind all segments */
+  .bar-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+
+  .bar-label {
+    color: #333;
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    margin-bottom: 2px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* warm beams */
+  .warm-row {
+    display: flex;
+    gap: 5px;
+    height: 60px;
+    position: relative;
+    z-index: 1;
+  }
+  .warm-seg {
+    flex: 1;
+    border-radius: 4px;
+    background: #000;
+    position: relative;
+    mix-blend-mode: screen;
+  }
+  .warm-seg.lit {
+    box-shadow: 0 0 18px 4px var(--glow-color, #ff8800);
+  }
+
+  /* white strips */
+  .white-row {
+    display: flex;
+    gap: 3px;
+    height: 18px;
+    position: relative;
+    z-index: 1;
+  }
+  .white-seg {
+    flex: 1;
+    border-radius: 2px;
+    background: #000;
+    mix-blend-mode: screen;
+  }
+
+  /* RGB pixels */
+  .rgb-row {
+    display: flex;
+    gap: 4px;
+    height: 44px;
+    position: relative;
+    z-index: 1;
+  }
+  .rgb-seg {
+    flex: 1;
+    border-radius: 3px;
+    background: #000;
+    position: relative;
+    mix-blend-mode: screen;
+  }
+  .rgb-seg.lit {
+    box-shadow: 0 0 12px 3px var(--glow-color, #4466ff);
+  }
+
+  /* room ambient wash */
+  #ambient {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.07;
+    transition: background 0.1s;
+    z-index: 2;
+  }
+
+  #cam-video { display: none; }
+
+  #hud {
+    background: #0d0d0d;
+    border-top: 1px solid #161616;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .hud-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .hud-label { color: #444; font-size: 10px; }
+  .hud-val   { color: #888; font-size: 11px; min-width: 36px; }
+
+  #status-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #2a2a2a;
+    flex-shrink: 0;
+  }
+  #status-dot.connected { background: #22cc66; box-shadow: 0 0 6px #22cc66; }
+  #status-dot.receiving { background: #ff8800; box-shadow: 0 0 6px #ff8800; }
+
+  #status-text { color: #555; font-size: 11px; }
+
+  .ch-monitor {
+    flex: 1;
+    color: #333;
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #fps-val { color: #444; font-size: 10px; }
+
+  #master-track {
+    width: 80px; height: 4px;
+    background: #1a1a1a;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  #master-fill {
+    height: 100%;
+    background: #555;
+    width: 0%;
+    transition: width 0.05s;
+  }
+
+  #fs-btn, #cam-btn {
+    background: none;
+    border: 1px solid #222;
+    color: #444;
+    padding: 3px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 10px;
+  }
+  #fs-btn { margin-left: auto; }
+  #fs-btn:hover, #cam-btn:hover { border-color: #444; color: #888; }
+  #cam-btn.active { border-color: #c84; color: #c84; }
+
+  #mode-badge {
+    background: #141414;
+    border: 1px solid #222;
+    color: #666;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 10px;
+    letter-spacing: 0.05em;
+  }
+</style>
+</head>
+<body>
+
+<video id="cam-video" autoplay playsinline muted></video>
+
+<div id="stage">
+  <div id="ambient"></div>
+
+  <div class="bar-group" id="bar1-group">
+    <canvas class="bar-canvas" id="bar1-canvas" width="32" height="8"></canvas>
+    <div class="bar-label" id="bar1-label">BAR 1 — addr 001 — waiting...</div>
+    <div class="warm-row"  id="warm1"></div>
+    <div class="white-row" id="white1"></div>
+    <div class="rgb-row"   id="rgb1"></div>
+  </div>
+
+  <div class="bar-group" id="bar2-group">
+    <canvas class="bar-canvas" id="bar2-canvas" width="32" height="8"></canvas>
+    <div class="bar-label" id="bar2-label">BAR 2 — addr 076 — waiting...</div>
+    <div class="warm-row"  id="warm2"></div>
+    <div class="white-row" id="white2"></div>
+    <div class="rgb-row"   id="rgb2"></div>
+  </div>
+</div>
+
+<div id="hud">
+  <div id="status-dot"></div>
+  <span id="status-text">waiting for Art-Net on port 6454...</span>
+  <div class="hud-item">
+    <span class="hud-label">mode</span>
+    <span id="mode-badge">—</span>
+  </div>
+  <div class="hud-item">
+    <span class="hud-label">master</span>
+    <div id="master-track"><div id="master-fill"></div></div>
+    <span class="hud-val" id="master-val">0</span>
+  </div>
+  <div class="hud-item">
+    <span class="hud-label">ch28-30 rgb[0]</span>
+    <span class="hud-val" id="rgb0-val">0,0,0</span>
+  </div>
+  <div class="hud-item">
+    <span class="hud-label">pkts/s</span>
+    <span id="fps-val">0</span>
+  </div>
+  <span class="ch-monitor" id="ch-monitor">—</span>
+  <button id="cam-btn" onclick="toggleCam()">◉ camera</button>
+  <button id="fs-btn" onclick="toggleFS()">⛶ fullscreen</button>
+</div>
+
+<script>
+// ──────────────────────────────────────────────────────
+// BUILD DOM SEGMENTS
+// ──────────────────────────────────────────────────────
+const W=12, WH=13, RGB=16;
+
+function buildBar(prefix) {
+  function makeSegs(id, n, cls) {
+    const row = document.getElementById(id);
+    row.innerHTML = '';
+    for (let i=0; i<n; i++) {
+      const s = document.createElement('div');
+      s.className = cls;
+      s.id = id + '_' + i;
+      row.appendChild(s);
+    }
+  }
+  makeSegs('warm'+prefix,  W,   'warm-seg');
+  makeSegs('white'+prefix, WH,  'white-seg');
+  makeSegs('rgb'+prefix,   RGB, 'rgb-seg');
+}
+buildBar(1);
+buildBar(2);
+
+// ──────────────────────────────────────────────────────
+// ART-NET RECEIVER via WebSocket proxy
+// ──────────────────────────────────────────────────────
+
+let dmxData = new Uint8Array(512);
+let lastPacketTime = 0;
+let pktCount = 0;
+
+function connectWS() {
+  const ws = new WebSocket('ws://localhost:6455');
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    document.getElementById('status-dot').className = 'connected';
+    document.getElementById('status-text').textContent = 'connected to Art-Net proxy';
+    document.getElementById('bar1-label').textContent = 'BAR 1 — addr 001 — live';
+    document.getElementById('bar2-label').textContent = 'BAR 2 — addr 076 — live';
+  };
+
+  ws.onmessage = (e) => {
+    const buf = new Uint8Array(e.data);
+    if (buf.length >= 530 && buf[0]===65 && buf[1]===114) {
+      dmxData = buf.slice(18, 530);
+    } else if (buf.length === 512) {
+      dmxData = buf;
+    }
+    pktCount++;
+    lastPacketTime = performance.now();
+    document.getElementById('status-dot').className = 'receiving';
+  };
+
+  ws.onclose = () => {
+    document.getElementById('status-dot').className = '';
+    document.getElementById('status-text').textContent = 'disconnected — retrying in 2s...';
+    setTimeout(connectWS, 2000);
+  };
+
+  ws.onerror = () => {
+    document.getElementById('status-text').textContent =
+      'no proxy — run: python3 dmx_proxy.py  (see README)';
+  };
+}
+connectWS();
+
+// ──────────────────────────────────────────────────────
+// WEBCAM — per-bar low-res video slices
+// bar1-canvas = top half of webcam frame
+// bar2-canvas = bottom half of webcam frame
+// Canvas is 32×8 px drawn pixelated — hard blocky cuts.
+// Segments use mix-blend-mode:screen so:
+//   background:#000  →  video shows through
+//   background:rgb(r,g,b)  →  DMX color screens over video
+// ──────────────────────────────────────────────────────
+
+const camVideo  = document.getElementById('cam-video');
+const bar1Canvas = document.getElementById('bar1-canvas');
+const bar2Canvas = document.getElementById('bar2-canvas');
+const bar1Ctx   = bar1Canvas.getContext('2d');
+const bar2Ctx   = bar2Canvas.getContext('2d');
+
+let camActive = false;
+let camStream = null;
+
+function drawBarVideos() {
+  if (!camActive || camVideo.readyState < 2) return;
+  const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+  if (!vw || !vh) return;
+
+  [[bar1Ctx, 0], [bar2Ctx, vh / 2]].forEach(([ctx, sy]) => {
+    const w = ctx.canvas.width, h = ctx.canvas.height;
+    ctx.save();
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1); // mirror so left=left
+    ctx.drawImage(camVideo, 0, sy, vw, vh / 2, 0, 0, w, h);
+    ctx.restore();
+  });
+}
+
+function clearBarCanvases() {
+  bar1Ctx.clearRect(0, 0, bar1Canvas.width, bar1Canvas.height);
+  bar2Ctx.clearRect(0, 0, bar2Canvas.width, bar2Canvas.height);
+}
+
+async function toggleCam() {
+  const btn = document.getElementById('cam-btn');
+  if (camActive) {
+    camActive = false;
+    if (camStream) camStream.getTracks().forEach(t => t.stop());
+    camVideo.srcObject = null;
+    clearBarCanvases();
+    btn.textContent = '◉ camera';
+    btn.classList.remove('active');
+  } else {
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      camVideo.srcObject = camStream;
+      camActive = true;
+      btn.textContent = '◉ camera on';
+      btn.classList.add('active');
+    } catch (err) {
+      console.error('Camera error:', err);
+      btn.textContent = '◉ no camera';
+    }
+  }
+}
+
+// ──────────────────────────────────────────────────────
+// RENDER LOOP
+// ──────────────────────────────────────────────────────
+
+const BAR1 = 0;
+const BAR2 = 75;
+
+let frameCount = 0;
+let lastFpsTime = performance.now();
+
+function guessModeLabel(d, b) {
+  const master = d[b];
+  if (master === 0) return 'blackout';
+  let rsum=0, gsum=0, bsum=0;
+  for (let i=0; i<RGB; i++) {
+    rsum += d[b+27+i*3];
+    gsum += d[b+27+i*3+1];
+    bsum += d[b+27+i*3+2];
+  }
+  if (rsum===0&&gsum===0&&bsum===0) return 'warm only';
+  if (rsum < gsum || rsum < bsum) return 'cool/blue';
+  return 'active';
+}
+
+function render() {
+  const d   = dmxData;
+  const now = performance.now();
+
+  drawBarVideos();
+
+  // FPS counter
+  frameCount++;
+  if (now - lastFpsTime > 1000) {
+    document.getElementById('fps-val').textContent =
+      Math.round(frameCount * 1000 / (now - lastFpsTime));
+    frameCount = 0;
+    lastFpsTime = now;
+    pktCount = 0;
+  }
+
+  if (now - lastPacketTime > 500) {
+    document.getElementById('status-dot').className = 'connected';
+  }
+
+  let ambR=0, ambG=0, ambB=0;
+
+  [BAR1, BAR2].forEach((ba, barIdx) => {
+    const pfx    = barIdx + 1;
+    const master = d[ba] / 255;
+
+    if (barIdx === 0) {
+      document.getElementById('master-fill').style.width = (master * 100) + '%';
+      document.getElementById('master-val').textContent  = d[ba];
+    }
+
+    // warm beams (ch 3-14, offset 2-13)
+    for (let i=0; i<W; i++) {
+      const v  = Math.round(d[ba+2+i] * master);
+      const el = document.getElementById('warm'+pfx+'_'+i);
+      if (!el) continue;
+      if (v > 4) {
+        const r = Math.min(255, v);
+        const g = Math.round(v * 0.68);
+        const b = Math.round(v * 0.14);
+        el.style.background = `rgb(${r},${g},${b})`;
+        el.style.setProperty('--glow-color', `rgba(${r},${g},${b},0.7)`);
+        el.classList.add('lit');
+      } else {
+        el.style.background = '#000';
+        el.classList.remove('lit');
+      }
+      ambR += d[ba+2+i] * 0.6;
+      ambG += d[ba+2+i] * 0.2;
+    }
+
+    // white strips (ch 15-27, offset 14-26)
+    for (let i=0; i<WH; i++) {
+      const v  = Math.round(d[ba+14+i] * master);
+      const el = document.getElementById('white'+pfx+'_'+i);
+      if (!el) continue;
+      if (v > 4) {
+        el.style.background = `rgb(${Math.round(v*0.93)},${Math.round(v*0.96)},${v})`;
+      } else {
+        el.style.background = '#000';
+      }
+      ambR += d[ba+14+i] * 0.3;
+      ambG += d[ba+14+i] * 0.3;
+      ambB += d[ba+14+i] * 0.3;
+    }
+
+    // RGB pixels (ch 28-75, offset 27-74)
+    for (let i=0; i<RGB; i++) {
+      const r  = Math.round(d[ba+27+i*3]   * master);
+      const g  = Math.round(d[ba+27+i*3+1] * master);
+      const b  = Math.round(d[ba+27+i*3+2] * master);
+      const el = document.getElementById('rgb'+pfx+'_'+i);
+      if (!el) continue;
+      if (r+g+b > 8) {
+        el.style.background = `rgb(${r},${g},${b})`;
+        el.style.setProperty('--glow-color', `rgba(${r},${g},${b},0.85)`);
+        el.classList.add('lit');
+      } else {
+        el.style.background = '#000';
+        el.classList.remove('lit');
+      }
+      ambR += r * 0.4; ambG += g * 0.4; ambB += b * 0.4;
+    }
+  });
+
+  // ambient room wash
+  const sc = 1 / Math.max(1, (W+WH+RGB)*2*255*0.4);
+  document.getElementById('ambient').style.background =
+    `rgb(${Math.round(ambR*sc*255)},${Math.round(ambG*sc*255)},${Math.round(ambB*sc*255)})`;
+
+  // HUD
+  document.getElementById('rgb0-val').textContent =
+    `${d[BAR1+27]},${d[BAR1+28]},${d[BAR1+29]}`;
+  document.getElementById('mode-badge').textContent = guessModeLabel(d, BAR1);
+
+  const nonzero = [];
+  for (let i=0; i<150 && nonzero.length<16; i++) {
+    if (d[i] > 0) nonzero.push(`ch${i+1}:${d[i]}`);
+  }
+  document.getElementById('ch-monitor').textContent = nonzero.join('  ') || '— all zero';
+
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+
+// ──────────────────────────────────────────────────────
+function toggleFS() {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen();
+  } else {
+    document.exitFullscreen();
+  }
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'f' || e.key === 'F') toggleFS();
+  if (e.key === 'c' || e.key === 'C') toggleCam();
+  if (e.key === 'Escape') document.exitFullscreen?.();
+});
+</script>
+</body>
+</html>
