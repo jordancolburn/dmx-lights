@@ -51,6 +51,11 @@ Modes are grouped into **ambient** (calm, generative) and **rhythmic** (beat/not
 
 - **Ambient:** `slow_warm`, `lava`, `harmonic`, `fire`
 - **Rhythmic:** `chase`, `ripple`, `spring`, `particle`, `tempo_strobe`, `cv_duel`
+- **Seasonal:** `halloween` — not in an auto-cycle group; pick it with `--mode halloween`, C2 note A#2 (46), or the top of CC 20
+
+### `halloween`
+
+Jack-o'-lantern candle flicker on the warm beams, purple/toxic-green fog churning across the RGB pixels, and pale ghosts that drift across both bars as one 32-pixel strip. Lightning strikes at random every 7–19 s: a crack, a double re-strike on every white zone, then a moment of near-darkness before the fog comes back. Notes with velocity ≥ 100 call down lightning; softer notes spawn a ghost at the note's position. Speed (C5) sets how fast the fog and ghosts move.
 
 ```bash
 python3 dmx_controller.py --mode fire             # lock a mode
