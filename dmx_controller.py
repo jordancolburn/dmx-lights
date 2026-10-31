@@ -70,7 +70,10 @@ MODE_GROUPS = {
     'ambient':  ['slow_warm', 'lava', 'harmonic', 'fire'],
     'rhythmic': ['chase', 'ripple', 'spring', 'particle', 'tempo_strobe', 'cv_duel'],
 }
-ALL_MODES = MODE_GROUPS['ambient'] + MODE_GROUPS['rhythmic']
+# Seasonal modes sit outside the auto-cycle groups and are appended last so
+# existing C2 / CC20 mode indices stay put. Select with --mode or C2/CC20.
+SEASONAL_MODES = ['halloween']
+ALL_MODES = MODE_GROUPS['ambient'] + MODE_GROUPS['rhythmic'] + SEASONAL_MODES
 
 # Tempo strobe subdivision mapping: beats-per-flash for each C5 step
 # C5=4bars, C#5=2bars, D5=1bar, D#5=half, E5=beat, F5=dot8, F#5=8th,
@@ -248,6 +251,12 @@ class PhysicsState:
         # fire
         self.fire_w = [([0.0]*W)   for _ in range(2)]
         self.fire_r = [([0.0]*RGB) for _ in range(2)]
+        # halloween (ghosts + lightning are shared so they cross/flash both bars)
+        self.hw_t       = 0.0
+        self.hw_lantern = [([0.0]*W) for _ in range(2)]
+        self.hw_ghosts  = []
+        self.hw_bolt    = -1.0     # seconds since last lightning strike (<0 = none)
+        self.hw_next    = 6.0      # seconds until next random strike
 
 
 class EffectEngine:
@@ -363,6 +372,28 @@ class EffectEngine:
                     s.harm_amp[b][harm_idx] += energy * 1.5
             elif self.mode == 'chase':
                 self._beat_pos = rgb_pos  # note overrides beat position
+            elif self.mode == 'halloween':
+                if velocity >= 100:
+                    s.hw_bolt = 0.0          # hard hits call down lightning
+                else:
+                    self._spawn_ghost(pos * (RGB * 2 - 1), energy)
+
+    def _spawn_ghost(self, gpos=None, energy=None):
+        """Add a ghost to the shared 32-pixel strip spanning both bars."""
+        s = self.state
+        if gpos is None:
+            gpos = random.choice([-2.0, RGB * 2 + 1.0])   # drift in from an edge
+        direction = 1 if gpos < RGB else -1
+        s.hw_ghosts.append({
+            'pos':   gpos,
+            'vel':   direction * (1.2 + random.random() * 2.0),
+            'phase': random.random() * math.tau,
+            'life':  0.0,
+            'span':  5.0 + random.random() * 5.0,
+            'peak':  energy if energy is not None else 0.6 + random.random() * 0.4,
+        })
+        if len(s.hw_ghosts) > 6:
+            s.hw_ghosts = s.hw_ghosts[-6:]
 
     def tick(self, dt: float) -> tuple:
         """
@@ -586,6 +617,77 @@ class EffectEngine:
             for i in range(WH):
                 wi = min(W-1,round(i*W/WH))
                 white[i] = clamp(round(s.fire_w[b][wi]*30*self.white_glow))
+
+        # ── HALLOWEEN ──────────────────────────────────────────────────
+        elif self.mode == 'halloween':
+            TOTAL = RGB * 2
+            if b == 0:
+                # shared state advances once per tick
+                s.hw_t += dt * (0.3 + self.speed)
+                s.hw_next -= dt
+                if s.hw_next <= 0:
+                    s.hw_bolt = 0.0
+                    s.hw_next = 7.0 + random.random() * 12.0
+                if s.hw_bolt >= 0:
+                    s.hw_bolt += dt
+                    if s.hw_bolt > 2.5:
+                        s.hw_bolt = -1.0
+                if random.random() < dt * 0.25:
+                    self._spawn_ghost()
+                alive = []
+                for g in s.hw_ghosts:
+                    g['life'] += dt
+                    g['pos']  += g['vel'] * dt * (0.4 + self.speed)
+                    if g['life'] < g['span'] and -4 < g['pos'] < TOTAL + 4:
+                        alive.append(g)
+                s.hw_ghosts = alive
+
+            ht = s.hw_t
+            # lightning: crack, short gap, double re-strike, then a beat of darkness
+            bolt = 0.0
+            hush = 1.0
+            if s.hw_bolt >= 0:
+                bt = s.hw_bolt
+                for start, peak in ((0.0, 1.0), (0.11, 0.55), (0.24, 0.9)):
+                    if bt >= start:
+                        bolt = max(bolt, peak * math.exp(-(bt - start) * 22))
+                if bt > 0.3:
+                    hush = min(1.0, 0.15 + (bt - 0.3) * 0.5)
+
+            # jack-o'-lanterns: two flickering pockets of candlelight per bar
+            centers = (2.5, 8.5) if b == 0 else (3.0, 9.0)
+            for i in range(W):
+                tgt = 0.0
+                for c in centers:
+                    tgt = max(tgt, max(0.0, 1 - abs(i - c) / 2.2))
+                flick = 0.55 + random.random() * 0.45
+                if random.random() < 0.02:
+                    flick *= 0.3                       # candle gutter
+                cur = s.hw_lantern[b][i]
+                s.hw_lantern[b][i] = cur + (tgt * flick - cur) * min(1, dt * 18)
+                warm[i] = clamp(round((s.hw_lantern[b][i] * 190 * hush + bolt * 255) * self.warm_mix))
+
+            # fog: slow purple ↔ toxic-green churn, ghosts + lightning on top
+            for i in range(RGB):
+                gi = b * RGB + i
+                n = (math.sin(gi * 0.31 + ht * 0.9) + math.sin(gi * 0.17 - ht * 0.55 + 2.1)) * 0.5
+                fog_h   = 275 if n > -0.1 else 105
+                fog_lum = (6 + abs(n) * 18) * hush
+                fr, fg, fb = hsl_to_rgb(fog_h, 85, fog_lum)
+                ghost = 0.0
+                for g in s.hw_ghosts:
+                    life_env = math.sin(math.pi * min(1.0, g['life'] / g['span']))
+                    wobble   = g['pos'] + math.sin(g['life'] * 2.3 + g['phase']) * 0.8
+                    d = gi - wobble
+                    ghost += math.exp(-d * d * 0.35) * life_env * g['peak']
+                ghost = min(1.0, ghost)
+                gr, gg, gb = hsl_to_rgb(175, 35, ghost * 72)
+                br, bg, bb = hsl_to_rgb(225, 60, bolt * 92)
+                r  = max(fr, gr, br); gch = max(fg, gg, bg); bv = max(fb, gb, bb)
+                rgb[i] = apply_tint(r, gch, bv, self.hue, self.tint_amt * 0.2, dim)
+
+            for i in range(WH):
+                white[i] = clamp(round(bolt * 255 * max(self.white_glow, 0.6)))
 
         # ── TEMPO STROBE ──────────────────────────────────────────────
         elif self.mode == 'tempo_strobe':
